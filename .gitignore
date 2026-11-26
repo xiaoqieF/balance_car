@@ -1,0 +1,41 @@
+# Build output
+/build/
+/Debug/
+/Release/
+/cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+build.ninja
+.ninja_*
+
+# Firmware and compiler output
+*.o
+*.obj
+*.d
+*.elf
+*.hex
+*.bin
+*.map
+*.lst
+*.su
+
+# IDE and editor settings
+.vscode/
+.idea/
+.settings/
+.project
+.cproject
+*.launch
+*.swp
+*.swo
+
+# STM32CubeMX generated backups
+*.ioc.bak
+*.tmp
+
+# Operating system files
+Thumbs.db
+Desktop.ini
+.DS_Store
