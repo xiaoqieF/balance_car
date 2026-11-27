@@ -69,6 +69,7 @@ void Error_Handler(void);
 #define IMU_SDA_GPIO_Port GPIOB
 #define IMU_INT_Pin GPIO_PIN_9
 #define IMU_INT_GPIO_Port GPIOB
+#define IMU_INT_EXTI_IRQn EXTI9_5_IRQn
 
 /* USER CODE BEGIN Private defines */
 

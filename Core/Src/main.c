@@ -22,6 +22,12 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "mpu6050.h"
+#include "imu_filter.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include <stdio.h>
+#include <string.h>
 
 /* USER CODE END Includes */
 
@@ -55,6 +61,18 @@ const osThreadAttr_t defaultTask_attributes = {
   .priority = (osPriority_t) osPriorityNormal,
 };
 /* USER CODE BEGIN PV */
+static osThreadId_t imuTaskHandle;
+static osThreadId_t imuLogTaskHandle;
+static const osThreadAttr_t imuTaskAttributes = {
+  .name = "imuTask",
+  .stack_size = 1024,
+  .priority = osPriorityAboveNormal,
+};
+static const osThreadAttr_t imuLogTaskAttributes = {
+  .name = "imuLogTask",
+  .stack_size = 1024,
+  .priority = osPriorityLow,
+};
 
 /* USER CODE END PV */
 
@@ -68,6 +86,8 @@ static void MX_USART1_UART_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
+static void StartImuTask(void *argument);
+static void StartImuLogTask(void *argument);
 
 /* USER CODE END PFP */
 
@@ -137,7 +157,13 @@ int main(void)
   defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  /* add threads, ... */
+  imuTaskHandle = osThreadNew(StartImuTask, NULL, &imuTaskAttributes);
+  if (imuTaskHandle == NULL)
+  {
+    Error_Handler();
+  }
+  imuLogTaskHandle = osThreadNew(StartImuLogTask, NULL, &imuLogTaskAttributes);
+  if (imuLogTaskHandle == NULL) Error_Handler();
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -414,7 +440,7 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(GPIOC, LED1_Pin|LED2_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, IMU_SCL_Pin|IMU_SDA_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, IMU_SCL_Pin|IMU_SDA_Pin, GPIO_PIN_SET);
 
   /*Configure GPIO pins : LED1_Pin LED2_Pin */
   GPIO_InitStruct.Pin = LED1_Pin|LED2_Pin;
@@ -436,12 +462,128 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(IMU_INT_GPIO_Port, &GPIO_InitStruct);
 
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(IMU_INT_EXTI_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(IMU_INT_EXTI_IRQn);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_GPIO_EXTI_Callback(uint16_t pin)
+{
+  if ((pin == IMU_INT_Pin) && (imuTaskHandle != NULL))
+  {
+    (void)osThreadFlagsSet(imuTaskHandle, 1U);
+  }
+}
+
+static void ImuPrint(const char *message)
+{
+  (void)HAL_UART_Transmit(&huart1, (const uint8_t *)message,
+                          (uint16_t)strlen(message), 100U);
+}
+
+static volatile IMU_Attitude imuAttitude;
+static volatile uint32_t imuSampleCount;
+static volatile uint32_t imuStatus;
+
+static void StartImuTask(void *argument)
+{
+  MPU6050_RawData sample;
+  IMU_Filter filter;
+  IMU_Attitude attitude;
+  (void)argument;
+
+  IMU_FilterReset(&filter);
+  for (;;)
+  {
+    MPU6050_BusInit();
+    if (MPU6050_Init() != HAL_OK)
+    {
+      imuStatus = 1U;
+      osDelay(1000U);
+      continue;
+    }
+
+    imuStatus = 2U;
+    for (;;)
+    {
+      uint32_t flags = osThreadFlagsWait(1U, osFlagsWaitAny, 100U);
+      if ((flags & osFlagsError) != 0U)
+      {
+        imuStatus = 3U;
+        break;
+      }
+      if (MPU6050_ReadRaw(&sample) != HAL_OK)
+      {
+        imuStatus = 4U;
+        break;
+      }
+      IMU_FilterUpdate(&filter, &sample, DWT->CYCCNT,
+                       HAL_RCC_GetHCLKFreq(), &attitude);
+      taskENTER_CRITICAL();
+      imuAttitude = attitude;
+      imuSampleCount++;
+      taskEXIT_CRITICAL();
+    }
+    IMU_FilterReset(&filter);
+    taskENTER_CRITICAL();
+    imuAttitude.calibrated = 0U;
+    taskEXIT_CRITICAL();
+    osDelay(1000U);
+  }
+}
+
+static void FormatImuValue(char *buffer, size_t size, float value)
+{
+  long scaled = (long)(value * 100.0f);
+  unsigned long magnitude = (unsigned long)(scaled < 0 ? -scaled : scaled);
+  (void)snprintf(buffer, size, "%s%lu.%02lu", scaled < 0 ? "-" : "",
+                 magnitude / 100U, magnitude % 100U);
+}
+
+static void StartImuLogTask(void *argument)
+{
+  char line[160];
+  char roll[16], pitch[16], gyroX[16], gyroY[16], gyroZ[16];
+  uint32_t previousSamples = 0U;
+  uint32_t previousStatus = 0U;
+  uint32_t lastStatusPrint = 0U;
+  (void)argument;
+  for (;;)
+  {
+    osDelay(100U);
+    taskENTER_CRITICAL();
+    IMU_Attitude attitude = imuAttitude;
+    uint32_t samples = imuSampleCount;
+    uint32_t status = imuStatus;
+    taskEXIT_CRITICAL();
+    if (status != previousStatus ||
+        ((status != 0U && status != 2U) && (HAL_GetTick() - lastStatusPrint >= 1000U)))
+    {
+      previousStatus = status;
+      lastStatusPrint = HAL_GetTick();
+      if (status == 1U) ImuPrint("MPU6050 init failed; retrying\r\n");
+      if (status == 2U) ImuPrint("MPU6050 ready; keep vehicle still for calibration\r\n");
+      if (status == 3U) ImuPrint("MPU6050 interrupt timeout; retrying\r\n");
+      if (status == 4U) ImuPrint("MPU6050 read failed; retrying\r\n");
+    }
+    if (samples == previousSamples) continue;
+    previousSamples = samples;
+    FormatImuValue(roll, sizeof(roll), attitude.roll_deg);
+    FormatImuValue(pitch, sizeof(pitch), attitude.pitch_deg);
+    FormatImuValue(gyroX, sizeof(gyroX), attitude.gyro_x_dps);
+    FormatImuValue(gyroY, sizeof(gyroY), attitude.gyro_y_dps);
+    FormatImuValue(gyroZ, sizeof(gyroZ), attitude.gyro_z_dps);
+    (void)snprintf(line, sizeof(line), "imu samples=%lu calibrated=%u roll=%s deg pitch=%s deg gyro=%s,%s,%s deg/s\r\n",
+                   (unsigned long)samples, attitude.calibrated,
+                   roll, pitch, gyroX, gyroY, gyroZ);
+    ImuPrint(line);
+  }
+}
 
 /* USER CODE END 4 */
 
@@ -458,7 +600,7 @@ void StartDefaultTask(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    HAL_GPIO_TogglePin(LED_GPIO_Port, LED_Pin);
+    HAL_GPIO_TogglePin(LED1_GPIO_Port, LED1_Pin);
     osDelay(500);
   }
   /* USER CODE END 5 */
