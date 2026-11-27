@@ -47,6 +47,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     Core/Src/mpu6050.c
     Core/Src/imu_filter.c
+    Core/Src/imu_service.c
+    Core/Src/imu_log.c
 )
 
 # Add include paths
