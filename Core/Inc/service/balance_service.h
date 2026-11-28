@@ -13,6 +13,19 @@ typedef enum
 
 typedef struct
 {
+  float kp;
+  float ki;
+  float kd;
+} BalancePidGains;
+
+typedef enum
+{
+  BALANCE_PID_UPRIGHT,
+  BALANCE_PID_SPEED
+} BalancePidLoop;
+
+typedef struct
+{
   float control_output;
   float speed_a;
   float speed_b;
@@ -30,5 +43,7 @@ typedef struct
 osStatus_t BalanceService_Start(TIM_HandleTypeDef *pwm, TIM_HandleTypeDef *encoder_a,
                                 TIM_HandleTypeDef *encoder_b);
 void BalanceService_GetSnapshot(BalanceSnapshot *snapshot);
+int BalanceService_SetPidGains(BalancePidLoop loop, const BalancePidGains *gains);
+int BalanceService_GetPidGains(BalancePidLoop loop, BalancePidGains *gains);
 
 #endif

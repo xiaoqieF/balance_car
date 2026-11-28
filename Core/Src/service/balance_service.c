@@ -10,7 +10,7 @@
 #define BALANCE_MAX_ANGLE_DEG 20.0f
 #define BALANCE_ARM_ANGLE_DEG 5.0f
 #define BALANCE_IMU_TIMEOUT_MS 50U
-#define BALANCE_KP 95.0f
+#define BALANCE_KP 100.0f
 #define BALANCE_KD 2.3f
 #define BALANCE_OUTPUT_LIMIT 950.0f
 #define BALANCE_MOTOR_DEADZONE 550.0f
@@ -25,6 +25,11 @@
 static TIM_HandleTypeDef *encoderA;
 static TIM_HandleTypeDef *encoderB;
 static BalanceSnapshot balanceSnapshot;
+static BalancePidGains pidGains[] = {
+  {BALANCE_KP, 0.0f, BALANCE_KD},
+  {SPEED_KP, SPEED_KI, 0.0f}
+};
+static uint32_t pidVersion[2];
 
 static const osThreadAttr_t balanceTaskAttributes = {
   .name = "balanceTask",
@@ -56,6 +61,8 @@ static void StartBalanceTask(void *argument)
   PID_Controller speed_pid;
   float speed_filtered = 0.0f;
   float target_angle = 0.0f;
+  float previous_speed = 0.0f;
+  uint32_t applied_version[2] = {0U, 0U};
   (void)argument;
 
   PID_Init(&balance_pid, BALANCE_KP, 0.0f, BALANCE_KD,
@@ -69,6 +76,31 @@ static void StartBalanceTask(void *argument)
     uint32_t now = HAL_GetTick();
     uint8_t new_sample;
     uint8_t valid;
+    BalancePidGains gains[2];
+    uint32_t versions[2];
+    taskENTER_CRITICAL();
+    gains[0] = pidGains[0];
+    gains[1] = pidGains[1];
+    versions[0] = pidVersion[0];
+    versions[1] = pidVersion[1];
+    taskEXIT_CRITICAL();
+    if (versions[0] != applied_version[0])
+    {
+      balance_pid.kp = gains[0].kp;
+      balance_pid.ki = gains[0].ki;
+      balance_pid.kd = gains[0].kd;
+      PID_Reset(&balance_pid);
+      applied_version[0] = versions[0];
+    }
+    if (versions[1] != applied_version[1])
+    {
+      speed_pid.kp = gains[1].kp;
+      speed_pid.ki = gains[1].ki;
+      speed_pid.kd = gains[1].kd;
+      PID_Reset(&speed_pid);
+      previous_speed = speed_filtered;
+      applied_version[1] = versions[1];
+    }
     IMU_ServiceGetSnapshot(&imu);
     new_sample = imu.sample_count != previous_imu_samples;
     if (new_sample)
@@ -93,6 +125,7 @@ static void StartBalanceTask(void *argument)
       PID_Reset(&speed_pid);
       target_angle = 0.0f;
       speed_filtered = 0.0f;
+      previous_speed = 0.0f;
       ApplyCommand(0.0f, 0, 0);
     }
     else if (status == BALANCE_ACTIVE && new_sample)
@@ -133,7 +166,9 @@ static void StartBalanceTask(void *argument)
       {
         float speed = (speed_a + speed_b) * 0.5f;
         speed_filtered += dt / (SPEED_FILTER_TIME_CONSTANT + dt) * (speed - speed_filtered);
-        target_angle = PID_Update(&speed_pid, speed_filtered - SPEED_TARGET_MPS, 0.0f, dt);
+        target_angle = PID_Update(&speed_pid, speed_filtered - SPEED_TARGET_MPS,
+                                  (speed_filtered - previous_speed) / dt, dt);
+        previous_speed = speed_filtered;
       }
       taskENTER_CRITICAL();
       balanceSnapshot.delta_a = delta_a;
@@ -170,4 +205,27 @@ void BalanceService_GetSnapshot(BalanceSnapshot *snapshot)
   taskENTER_CRITICAL();
   *snapshot = balanceSnapshot;
   taskEXIT_CRITICAL();
+}
+
+int BalanceService_SetPidGains(BalancePidLoop loop, const BalancePidGains *gains)
+{
+  if ((loop != BALANCE_PID_UPRIGHT && loop != BALANCE_PID_SPEED) || gains == NULL ||
+      !isfinite(gains->kp) || !isfinite(gains->ki) || !isfinite(gains->kd) ||
+      gains->kp < 0.0f || gains->kp > 1000.0f ||
+      gains->ki < 0.0f || gains->ki > 1000.0f ||
+      gains->kd < 0.0f || gains->kd > 1000.0f) return 0;
+  taskENTER_CRITICAL();
+  pidGains[loop] = *gains;
+  pidVersion[loop]++;
+  taskEXIT_CRITICAL();
+  return 1;
+}
+
+int BalanceService_GetPidGains(BalancePidLoop loop, BalancePidGains *gains)
+{
+  if ((loop != BALANCE_PID_UPRIGHT && loop != BALANCE_PID_SPEED) || gains == NULL) return 0;
+  taskENTER_CRITICAL();
+  *gains = pidGains[loop];
+  taskEXIT_CRITICAL();
+  return 1;
 }

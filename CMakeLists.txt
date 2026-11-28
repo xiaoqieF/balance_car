@@ -51,6 +51,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/service/imu_log.c
     Core/Src/service/motor.c
     Core/Src/service/balance_service.c
+    Core/Src/service/bluetooth_pid.c
     Core/Src/Controller/pid.c
 )
 
