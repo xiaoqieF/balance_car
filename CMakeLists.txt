@@ -45,15 +45,17 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # Add sources to executable
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
-    Core/Src/mpu6050.c
-    Core/Src/imu_filter.c
-    Core/Src/imu_service.c
-    Core/Src/imu_log.c
+    Core/Src/imu/mpu6050.c
+    Core/Src/imu/imu_filter.c
+    Core/Src/service/imu_service.c
+    Core/Src/service/imu_log.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
+    Core/Inc/imu
+    Core/Inc/service
 )
 
 # Add project symbols (macros)
