@@ -14,6 +14,11 @@ typedef enum
 typedef struct
 {
   float control_output;
+  float speed_a;
+  float speed_b;
+  float speed_filtered;
+  float target_speed;
+  float target_angle;
   int16_t command_a;
   int16_t command_b;
   int16_t delta_a;

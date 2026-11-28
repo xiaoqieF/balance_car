@@ -6,15 +6,21 @@
 #include "task.h"
 #include <math.h>
 
-#define ENCODER_INTERVAL_MS 100U
+#define ENCODER_INTERVAL_MS 10U
 #define BALANCE_MAX_ANGLE_DEG 20.0f
 #define BALANCE_ARM_ANGLE_DEG 5.0f
 #define BALANCE_IMU_TIMEOUT_MS 50U
-#define BALANCE_KP 45.0f
-#define BALANCE_KD 0.5f
+#define BALANCE_KP 57.0f
+#define BALANCE_KD 0.4f
 #define BALANCE_OUTPUT_LIMIT 950.0f
 #define BALANCE_MOTOR_DEADZONE 550.0f
 #define BALANCE_COMMAND_DEADBAND 30.0f
+#define SPEED_METERS_PER_COUNT (0.20420352f / 60000.0f)
+#define SPEED_FILTER_TIME_CONSTANT 0.05f
+#define SPEED_TARGET_MPS 0.0f
+#define SPEED_KP 5.0f
+#define SPEED_KI 0.0f
+#define SPEED_ANGLE_LIMIT 3.0f
 
 static TIM_HandleTypeDef *encoderA;
 static TIM_HandleTypeDef *encoderB;
@@ -47,10 +53,15 @@ static void StartBalanceTask(void *argument)
   uint32_t previous_control_time = last_sample;
   BalanceStatus status = BALANCE_WAITING;
   PID_Controller balance_pid;
+  PID_Controller speed_pid;
+  float speed_filtered = 0.0f;
+  float target_angle = 0.0f;
   (void)argument;
 
   PID_Init(&balance_pid, BALANCE_KP, 0.0f, BALANCE_KD,
            -BALANCE_OUTPUT_LIMIT, BALANCE_OUTPUT_LIMIT);
+  PID_Init(&speed_pid, SPEED_KP, SPEED_KI, 0.0f,
+           -SPEED_ANGLE_LIMIT, SPEED_ANGLE_LIMIT);
 
   for (;;)
   {
@@ -79,12 +90,15 @@ static void StartBalanceTask(void *argument)
     {
       status = BALANCE_FAULT;
       PID_Reset(&balance_pid);
+      PID_Reset(&speed_pid);
+      target_angle = 0.0f;
+      speed_filtered = 0.0f;
       ApplyCommand(0.0f, 0, 0);
     }
     else if (status == BALANCE_ACTIVE && new_sample)
     {
       float dt = (float)(now - previous_control_time) / 1000.0f;
-      float output = PID_Update(&balance_pid, -imu.attitude.roll_deg,
+      float output = PID_Update(&balance_pid, target_angle - imu.attitude.roll_deg,
                                 -imu.attitude.gyro_x_dps, dt);
       float control_output = output;
       previous_control_time = now;
@@ -102,15 +116,33 @@ static void StartBalanceTask(void *argument)
     }
     taskENTER_CRITICAL();
     balanceSnapshot.status = status;
+    balanceSnapshot.target_angle = target_angle;
+    balanceSnapshot.speed_filtered = speed_filtered;
+    balanceSnapshot.target_speed = SPEED_TARGET_MPS;
     taskEXIT_CRITICAL();
     if (now - last_sample >= ENCODER_INTERVAL_MS)
     {
       uint16_t current_a = (uint16_t)__HAL_TIM_GET_COUNTER(encoderA);
       uint16_t current_b = (uint16_t)__HAL_TIM_GET_COUNTER(encoderB);
+      int16_t delta_a = (int16_t)(uint16_t)(current_a - previous_a);
+      int16_t delta_b = (int16_t)(uint16_t)(current_b - previous_b);
+      float dt = (float)(now - last_sample) / 1000.0f;
+      float speed_a = (float)delta_a * SPEED_METERS_PER_COUNT / dt;
+      float speed_b = -(float)delta_b * SPEED_METERS_PER_COUNT / dt;
+      if (status == BALANCE_ACTIVE)
+      {
+        float speed = (speed_a + speed_b) * 0.5f;
+        speed_filtered += dt / (SPEED_FILTER_TIME_CONSTANT + dt) * (speed - speed_filtered);
+        target_angle = PID_Update(&speed_pid, speed_filtered - SPEED_TARGET_MPS, 0.0f, dt);
+      }
       taskENTER_CRITICAL();
-      balanceSnapshot.delta_a = (int16_t)(uint16_t)(current_a - previous_a);
-      balanceSnapshot.delta_b = (int16_t)(uint16_t)(current_b - previous_b);
+      balanceSnapshot.delta_a = delta_a;
+      balanceSnapshot.delta_b = delta_b;
       balanceSnapshot.interval_ms = now - last_sample;
+      balanceSnapshot.speed_a = speed_a;
+      balanceSnapshot.speed_b = speed_b;
+      balanceSnapshot.speed_filtered = speed_filtered;
+      balanceSnapshot.target_angle = target_angle;
       taskEXIT_CRITICAL();
       previous_a = current_a;
       previous_b = current_b;

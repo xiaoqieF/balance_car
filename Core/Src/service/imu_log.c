@@ -4,7 +4,7 @@
 #include <string.h>
 
 #define VOFA_INTERVAL_TICKS 20U
-#define VOFA_CHANNELS 10U
+#define VOFA_CHANNELS 16U
 
 static const osThreadAttr_t imuLogTaskAttributes = {
   .name = "imuLogTask",
@@ -16,6 +16,7 @@ static void StartImuLogTask(void *argument)
 {
   UART_HandleTypeDef *uart = argument;
   uint32_t next_tick = osKernelGetTickCount();
+  uint32_t send_errors = 0U;
   for (;;)
   {
     IMU_Snapshot imu;
@@ -38,9 +39,17 @@ static void StartImuLogTask(void *argument)
     channels[7] = (float)balance.interval_ms;
     channels[8] = (float)balance.status;
     channels[9] = (float)imu.status;
+    channels[10] = balance.speed_a;
+    channels[11] = balance.speed_b;
+    channels[12] = balance.speed_filtered;
+    channels[13] = balance.target_speed;
+    channels[14] = balance.target_angle;
+    channels[15] = (float)send_errors;
     memcpy(frame, channels, sizeof(channels));
     memcpy(frame + sizeof(channels), tail, sizeof(tail));
-    (void)HAL_UART_Transmit(uart, frame, sizeof(frame), 10U);
+    if (HAL_UART_Transmit(uart, frame, sizeof(frame), 30U) != HAL_OK) send_errors++;
+    if ((int32_t)(osKernelGetTickCount() - next_tick) >= (int32_t)VOFA_INTERVAL_TICKS)
+      next_tick = osKernelGetTickCount();
   }
 }
 
