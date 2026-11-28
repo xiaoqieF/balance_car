@@ -56,6 +56,41 @@ static void ProcessCommand(char *line)
     SendGains("SPEED", &gains);
     return;
   }
+  if (strcmp(line, "STOP") == 0)
+  {
+    BalanceService_StopMotion();
+    SendText("OK\r\n");
+    return;
+  }
+  if (strncmp(cursor, "MOVE ", 5U) == 0)
+  {
+    float speed;
+    float turn;
+    cursor += 5;
+    speed = strtof(cursor, &end);
+    if (end == cursor || (*end != ' ' && *end != '\t'))
+    {
+      SendText("ERR parameters\r\n");
+      return;
+    }
+    cursor = end;
+    while (*cursor == ' ' || *cursor == '\t') cursor++;
+    turn = strtof(cursor, &end);
+    if (end == cursor)
+    {
+      SendText("ERR parameters\r\n");
+      return;
+    }
+    cursor = end;
+    while (*cursor == ' ' || *cursor == '\t') cursor++;
+    if (*cursor != '\0' || !BalanceService_SetMotion(speed, turn))
+    {
+      SendText("ERR motion\r\n");
+      return;
+    }
+    SendText("OK\r\n");
+    return;
+  }
   if (strncmp(cursor, "UPRIGHT ", 8U) == 0)
   {
     loop = BALANCE_PID_UPRIGHT;

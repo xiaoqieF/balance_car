@@ -45,5 +45,7 @@ osStatus_t BalanceService_Start(TIM_HandleTypeDef *pwm, TIM_HandleTypeDef *encod
 void BalanceService_GetSnapshot(BalanceSnapshot *snapshot);
 int BalanceService_SetPidGains(BalancePidLoop loop, const BalancePidGains *gains);
 int BalanceService_GetPidGains(BalancePidLoop loop, BalancePidGains *gains);
+int BalanceService_SetMotion(float speed_mps, float turn);
+void BalanceService_StopMotion(void);
 
 #endif

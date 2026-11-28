@@ -17,7 +17,9 @@
 #define BALANCE_COMMAND_DEADBAND 30.0f
 #define SPEED_METERS_PER_COUNT (0.20420352f / 60000.0f)
 #define SPEED_FILTER_TIME_CONSTANT 0.05f
-#define SPEED_TARGET_MPS 0.0f
+#define MOTION_SPEED_LIMIT_MPS 0.2f
+#define MOTION_TURN_LIMIT 80.0f
+#define MOTION_TIMEOUT_MS 300U
 #define SPEED_KP 20.0f
 #define SPEED_KI 0.2f
 #define SPEED_ANGLE_LIMIT 3.0f
@@ -30,6 +32,10 @@ static BalancePidGains pidGains[] = {
   {SPEED_KP, SPEED_KI, 0.0f}
 };
 static uint32_t pidVersion[2];
+static float requestedSpeed;
+static float requestedTurn;
+static uint32_t motionUpdateTime;
+static uint8_t motionValid;
 
 static const osThreadAttr_t balanceTaskAttributes = {
   .name = "balanceTask",
@@ -46,6 +52,17 @@ static void ApplyCommand(float control_output, int16_t command_a, int16_t comman
   balanceSnapshot.command_a = command_a;
   balanceSnapshot.command_b = command_b;
   taskEXIT_CRITICAL();
+}
+
+static float MotorOutput(float output)
+{
+  float magnitude;
+  if (fabsf(output) <= BALANCE_COMMAND_DEADBAND) return 0.0f;
+  magnitude = BALANCE_MOTOR_DEADZONE +
+    (fabsf(output) - BALANCE_COMMAND_DEADBAND) *
+    (BALANCE_OUTPUT_LIMIT - BALANCE_MOTOR_DEADZONE) /
+    (BALANCE_OUTPUT_LIMIT - BALANCE_COMMAND_DEADBAND);
+  return output > 0.0f ? magnitude : -magnitude;
 }
 
 static void StartBalanceTask(void *argument)
@@ -78,12 +95,26 @@ static void StartBalanceTask(void *argument)
     uint8_t valid;
     BalancePidGains gains[2];
     uint32_t versions[2];
+    float target_speed;
+    float target_turn;
+    uint32_t motion_time;
+    uint8_t motion_valid;
     taskENTER_CRITICAL();
     gains[0] = pidGains[0];
     gains[1] = pidGains[1];
     versions[0] = pidVersion[0];
     versions[1] = pidVersion[1];
+    target_speed = requestedSpeed;
+    target_turn = requestedTurn;
+    motion_time = motionUpdateTime;
+    motion_valid = motionValid;
     taskEXIT_CRITICAL();
+    now = HAL_GetTick();
+    if (!motion_valid || now - motion_time >= MOTION_TIMEOUT_MS || status != BALANCE_ACTIVE)
+    {
+      target_speed = 0.0f;
+      target_turn = 0.0f;
+    }
     if (versions[0] != applied_version[0])
     {
       balance_pid.kp = gains[0].kp;
@@ -134,24 +165,18 @@ static void StartBalanceTask(void *argument)
       float output = PID_Update(&balance_pid, target_angle - imu.attitude.roll_deg,
                                 -imu.attitude.gyro_x_dps, dt);
       float control_output = output;
+      float turn_limit = BALANCE_OUTPUT_LIMIT - fabsf(output);
       previous_control_time = now;
-      if (fabsf(output) <= BALANCE_COMMAND_DEADBAND) output = 0.0f;
-      else
-      {
-        float magnitude = BALANCE_MOTOR_DEADZONE +
-          (fabsf(output) - BALANCE_COMMAND_DEADBAND) *
-          (BALANCE_OUTPUT_LIMIT - BALANCE_MOTOR_DEADZONE) /
-          (BALANCE_OUTPUT_LIMIT - BALANCE_COMMAND_DEADBAND);
-        output = output > 0.0f ? magnitude : -magnitude;
-      }
-      /* Positive output drives both wheels forward; negative drives backward. */
-      ApplyCommand(control_output, (int16_t)output, (int16_t)-output);
+      if (target_turn > turn_limit) target_turn = turn_limit;
+      if (target_turn < -turn_limit) target_turn = -turn_limit;
+      ApplyCommand(control_output, (int16_t)MotorOutput(output + target_turn),
+                   (int16_t)-MotorOutput(output - target_turn));
     }
     taskENTER_CRITICAL();
     balanceSnapshot.status = status;
     balanceSnapshot.target_angle = target_angle;
     balanceSnapshot.speed_filtered = speed_filtered;
-    balanceSnapshot.target_speed = SPEED_TARGET_MPS;
+    balanceSnapshot.target_speed = target_speed;
     taskEXIT_CRITICAL();
     if (now - last_sample >= ENCODER_INTERVAL_MS)
     {
@@ -166,7 +191,7 @@ static void StartBalanceTask(void *argument)
       {
         float speed = (speed_a + speed_b) * 0.5f;
         speed_filtered += dt / (SPEED_FILTER_TIME_CONSTANT + dt) * (speed - speed_filtered);
-        target_angle = PID_Update(&speed_pid, speed_filtered - SPEED_TARGET_MPS,
+        target_angle = PID_Update(&speed_pid, speed_filtered - target_speed,
                                   (speed_filtered - previous_speed) / dt, dt);
         previous_speed = speed_filtered;
       }
@@ -228,4 +253,29 @@ int BalanceService_GetPidGains(BalancePidLoop loop, BalancePidGains *gains)
   *gains = pidGains[loop];
   taskEXIT_CRITICAL();
   return 1;
+}
+
+int BalanceService_SetMotion(float speed_mps, float turn)
+{
+  int active;
+  if (!isfinite(speed_mps) || !isfinite(turn) ||
+      fabsf(speed_mps) > MOTION_SPEED_LIMIT_MPS || fabsf(turn) > MOTION_TURN_LIMIT) return 0;
+  taskENTER_CRITICAL();
+  active = balanceSnapshot.status == BALANCE_ACTIVE;
+  if (active)
+  {
+    requestedSpeed = speed_mps;
+    requestedTurn = turn;
+    motionUpdateTime = HAL_GetTick();
+    motionValid = 1U;
+  }
+  taskEXIT_CRITICAL();
+  return active;
+}
+
+void BalanceService_StopMotion(void)
+{
+  taskENTER_CRITICAL();
+  motionValid = 0U;
+  taskEXIT_CRITICAL();
 }
