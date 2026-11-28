@@ -24,6 +24,7 @@
 /* USER CODE BEGIN Includes */
 #include "imu_service.h"
 #include "imu_log.h"
+#include "balance_service.h"
 
 /* USER CODE END Includes */
 
@@ -139,7 +140,8 @@ int main(void)
   defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
-  if (IMU_ServiceStart() != osOK || IMU_LogStart(&huart1) != osOK) Error_Handler();
+  if (BalanceService_Start(&htim3, &htim4, &htim8) != osOK ||
+      IMU_ServiceStart() != osOK || IMU_LogStart(&huart1) != osOK) Error_Handler();
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */

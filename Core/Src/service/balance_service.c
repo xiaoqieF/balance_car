@@ -1,0 +1,141 @@
+#include "balance_service.h"
+#include "imu_service.h"
+#include "motor.h"
+#include "pid.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include <math.h>
+
+#define ENCODER_INTERVAL_MS 100U
+#define BALANCE_MAX_ANGLE_DEG 20.0f
+#define BALANCE_ARM_ANGLE_DEG 5.0f
+#define BALANCE_IMU_TIMEOUT_MS 50U
+#define BALANCE_KP 45.0f
+#define BALANCE_KD 0.5f
+#define BALANCE_OUTPUT_LIMIT 950.0f
+#define BALANCE_MOTOR_DEADZONE 550.0f
+#define BALANCE_COMMAND_DEADBAND 30.0f
+
+static TIM_HandleTypeDef *encoderA;
+static TIM_HandleTypeDef *encoderB;
+static BalanceSnapshot balanceSnapshot;
+
+static const osThreadAttr_t balanceTaskAttributes = {
+  .name = "balanceTask",
+  .stack_size = 768,
+  .priority = osPriorityNormal,
+};
+
+static void ApplyCommand(float control_output, int16_t command_a, int16_t command_b)
+{
+  /* A: CN3, positive forward; B: CN2, negative forward. Zero stops. */
+  Motor_SetCommands(command_a, command_b);
+  taskENTER_CRITICAL();
+  balanceSnapshot.control_output = control_output;
+  balanceSnapshot.command_a = command_a;
+  balanceSnapshot.command_b = command_b;
+  taskEXIT_CRITICAL();
+}
+
+static void StartBalanceTask(void *argument)
+{
+  uint16_t previous_a = (uint16_t)__HAL_TIM_GET_COUNTER(encoderA);
+  uint16_t previous_b = (uint16_t)__HAL_TIM_GET_COUNTER(encoderB);
+  uint32_t last_sample = HAL_GetTick();
+  uint32_t last_imu_update = last_sample;
+  uint32_t previous_imu_samples = 0U;
+  uint32_t previous_control_time = last_sample;
+  BalanceStatus status = BALANCE_WAITING;
+  PID_Controller balance_pid;
+  (void)argument;
+
+  PID_Init(&balance_pid, BALANCE_KP, 0.0f, BALANCE_KD,
+           -BALANCE_OUTPUT_LIMIT, BALANCE_OUTPUT_LIMIT);
+
+  for (;;)
+  {
+    IMU_Snapshot imu;
+    uint32_t now = HAL_GetTick();
+    uint8_t new_sample;
+    uint8_t valid;
+    IMU_ServiceGetSnapshot(&imu);
+    new_sample = imu.sample_count != previous_imu_samples;
+    if (new_sample)
+    {
+      previous_imu_samples = imu.sample_count;
+      last_imu_update = now;
+    }
+    valid = imu.status == IMU_STATUS_READY && imu.attitude.calibrated &&
+            isfinite(imu.attitude.roll_deg) && isfinite(imu.attitude.gyro_x_dps) &&
+            now - last_imu_update < BALANCE_IMU_TIMEOUT_MS;
+    if (status == BALANCE_WAITING && new_sample && valid &&
+        fabsf(imu.attitude.roll_deg) < BALANCE_ARM_ANGLE_DEG)
+    {
+      status = BALANCE_ACTIVE;
+      previous_control_time = now;
+    }
+    if (status == BALANCE_ACTIVE &&
+        (!valid || fabsf(imu.attitude.roll_deg) >= BALANCE_MAX_ANGLE_DEG))
+    {
+      status = BALANCE_FAULT;
+      PID_Reset(&balance_pid);
+      ApplyCommand(0.0f, 0, 0);
+    }
+    else if (status == BALANCE_ACTIVE && new_sample)
+    {
+      float dt = (float)(now - previous_control_time) / 1000.0f;
+      float output = PID_Update(&balance_pid, -imu.attitude.roll_deg,
+                                -imu.attitude.gyro_x_dps, dt);
+      float control_output = output;
+      previous_control_time = now;
+      if (fabsf(output) <= BALANCE_COMMAND_DEADBAND) output = 0.0f;
+      else
+      {
+        float magnitude = BALANCE_MOTOR_DEADZONE +
+          (fabsf(output) - BALANCE_COMMAND_DEADBAND) *
+          (BALANCE_OUTPUT_LIMIT - BALANCE_MOTOR_DEADZONE) /
+          (BALANCE_OUTPUT_LIMIT - BALANCE_COMMAND_DEADBAND);
+        output = output > 0.0f ? magnitude : -magnitude;
+      }
+      /* Positive output drives both wheels forward; negative drives backward. */
+      ApplyCommand(control_output, (int16_t)output, (int16_t)-output);
+    }
+    taskENTER_CRITICAL();
+    balanceSnapshot.status = status;
+    taskEXIT_CRITICAL();
+    if (now - last_sample >= ENCODER_INTERVAL_MS)
+    {
+      uint16_t current_a = (uint16_t)__HAL_TIM_GET_COUNTER(encoderA);
+      uint16_t current_b = (uint16_t)__HAL_TIM_GET_COUNTER(encoderB);
+      taskENTER_CRITICAL();
+      balanceSnapshot.delta_a = (int16_t)(uint16_t)(current_a - previous_a);
+      balanceSnapshot.delta_b = (int16_t)(uint16_t)(current_b - previous_b);
+      balanceSnapshot.interval_ms = now - last_sample;
+      taskEXIT_CRITICAL();
+      previous_a = current_a;
+      previous_b = current_b;
+      last_sample = now;
+    }
+    osDelay(1U);
+  }
+}
+
+osStatus_t BalanceService_Start(TIM_HandleTypeDef *pwm, TIM_HandleTypeDef *encoder_a,
+                                TIM_HandleTypeDef *encoder_b)
+{
+  if (pwm == NULL || encoder_a == NULL || encoder_b == NULL) return osErrorParameter;
+  encoderA = encoder_a;
+  encoderB = encoder_b;
+  if (Motor_Init(pwm) != HAL_OK ||
+      HAL_TIM_Encoder_Start(encoderA, TIM_CHANNEL_ALL) != HAL_OK ||
+      HAL_TIM_Encoder_Start(encoderB, TIM_CHANNEL_ALL) != HAL_OK) return osError;
+  return osThreadNew(StartBalanceTask, NULL, &balanceTaskAttributes) != NULL ? osOK : osError;
+}
+
+void BalanceService_GetSnapshot(BalanceSnapshot *snapshot)
+{
+  if (snapshot == NULL) return;
+  taskENTER_CRITICAL();
+  *snapshot = balanceSnapshot;
+  taskEXIT_CRITICAL();
+}

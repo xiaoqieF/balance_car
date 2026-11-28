@@ -1,0 +1,29 @@
+#ifndef BALANCE_SERVICE_H
+#define BALANCE_SERVICE_H
+
+#include "cmsis_os.h"
+#include "stm32f1xx_hal.h"
+
+typedef enum
+{
+  BALANCE_WAITING,
+  BALANCE_ACTIVE,
+  BALANCE_FAULT
+} BalanceStatus;
+
+typedef struct
+{
+  float control_output;
+  int16_t command_a;
+  int16_t command_b;
+  int16_t delta_a;
+  int16_t delta_b;
+  uint32_t interval_ms;
+  BalanceStatus status;
+} BalanceSnapshot;
+
+osStatus_t BalanceService_Start(TIM_HandleTypeDef *pwm, TIM_HandleTypeDef *encoder_a,
+                                TIM_HandleTypeDef *encoder_b);
+void BalanceService_GetSnapshot(BalanceSnapshot *snapshot);
+
+#endif

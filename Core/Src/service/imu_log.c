@@ -1,7 +1,10 @@
 #include "imu_log.h"
 #include "imu_service.h"
-#include <stdio.h>
+#include "balance_service.h"
 #include <string.h>
+
+#define VOFA_INTERVAL_TICKS 20U
+#define VOFA_CHANNELS 10U
 
 static const osThreadAttr_t imuLogTaskAttributes = {
   .name = "imuLogTask",
@@ -9,55 +12,35 @@ static const osThreadAttr_t imuLogTaskAttributes = {
   .priority = osPriorityLow,
 };
 
-static void ImuPrint(UART_HandleTypeDef *uart, const char *message)
-{
-  (void)HAL_UART_Transmit(uart, (const uint8_t *)message,
-                          (uint16_t)strlen(message), 100U);
-}
-
-static void FormatImuValue(char *buffer, size_t size, float value)
-{
-  long scaled = (long)(value * 100.0f);
-  unsigned long magnitude = (unsigned long)(scaled < 0 ? -scaled : scaled);
-  (void)snprintf(buffer, size, "%s%lu.%02lu", scaled < 0 ? "-" : "",
-                 magnitude / 100U, magnitude % 100U);
-}
-
 static void StartImuLogTask(void *argument)
 {
   UART_HandleTypeDef *uart = argument;
-  char line[160];
-  char roll[16], pitch[16], gyroX[16], gyroY[16], gyroZ[16];
-  uint32_t previousSamples = 0U;
-  IMU_Status previousStatus = IMU_STATUS_STARTING;
-  uint32_t lastStatusPrint = 0U;
+  uint32_t next_tick = osKernelGetTickCount();
   for (;;)
   {
-    IMU_Snapshot snapshot;
-    osDelay(100U);
-    IMU_ServiceGetSnapshot(&snapshot);
-    if (snapshot.status != previousStatus ||
-        ((snapshot.status != IMU_STATUS_STARTING && snapshot.status != IMU_STATUS_READY) &&
-         (HAL_GetTick() - lastStatusPrint >= 1000U)))
-    {
-      previousStatus = snapshot.status;
-      lastStatusPrint = HAL_GetTick();
-      if (snapshot.status == IMU_STATUS_INIT_FAILED) ImuPrint(uart, "MPU6050 init failed; retrying\r\n");
-      if (snapshot.status == IMU_STATUS_READY) ImuPrint(uart, "MPU6050 ready; keep vehicle still for calibration\r\n");
-      if (snapshot.status == IMU_STATUS_INTERRUPT_TIMEOUT) ImuPrint(uart, "MPU6050 interrupt timeout; retrying\r\n");
-      if (snapshot.status == IMU_STATUS_READ_FAILED) ImuPrint(uart, "MPU6050 read failed; retrying\r\n");
-    }
-    if (snapshot.sample_count == previousSamples) continue;
-    previousSamples = snapshot.sample_count;
-    FormatImuValue(roll, sizeof(roll), snapshot.attitude.roll_deg);
-    FormatImuValue(pitch, sizeof(pitch), snapshot.attitude.pitch_deg);
-    FormatImuValue(gyroX, sizeof(gyroX), snapshot.attitude.gyro_x_dps);
-    FormatImuValue(gyroY, sizeof(gyroY), snapshot.attitude.gyro_y_dps);
-    FormatImuValue(gyroZ, sizeof(gyroZ), snapshot.attitude.gyro_z_dps);
-    (void)snprintf(line, sizeof(line), "imu samples=%lu calibrated=%u roll=%s deg pitch=%s deg gyro=%s,%s,%s deg/s\r\n",
-                   (unsigned long)snapshot.sample_count, snapshot.attitude.calibrated,
-                   roll, pitch, gyroX, gyroY, gyroZ);
-    ImuPrint(uart, line);
+    IMU_Snapshot imu;
+    BalanceSnapshot balance;
+    float channels[VOFA_CHANNELS];
+    uint8_t frame[sizeof(channels) + 4U];
+    static const uint8_t tail[4] = {0x00U, 0x00U, 0x80U, 0x7fU};
+
+    next_tick += VOFA_INTERVAL_TICKS;
+    osDelayUntil(next_tick);
+    IMU_ServiceGetSnapshot(&imu);
+    BalanceService_GetSnapshot(&balance);
+    channels[0] = imu.attitude.roll_deg;
+    channels[1] = imu.attitude.gyro_x_dps;
+    channels[2] = balance.control_output;
+    channels[3] = (float)balance.command_a;
+    channels[4] = (float)balance.command_b;
+    channels[5] = (float)balance.delta_a;
+    channels[6] = (float)balance.delta_b;
+    channels[7] = (float)balance.interval_ms;
+    channels[8] = (float)balance.status;
+    channels[9] = (float)imu.status;
+    memcpy(frame, channels, sizeof(channels));
+    memcpy(frame + sizeof(channels), tail, sizeof(tail));
+    (void)HAL_UART_Transmit(uart, frame, sizeof(frame), 10U);
   }
 }
 

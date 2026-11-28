@@ -49,6 +49,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/imu/imu_filter.c
     Core/Src/service/imu_service.c
     Core/Src/service/imu_log.c
+    Core/Src/service/motor.c
+    Core/Src/service/balance_service.c
+    Core/Src/Controller/pid.c
 )
 
 # Add include paths
@@ -56,6 +59,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
     Core/Inc/imu
     Core/Inc/service
+    Core/Inc/Controller
 )
 
 # Add project symbols (macros)
