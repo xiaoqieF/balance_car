@@ -64,16 +64,16 @@ static HAL_StatusTypeDef write_byte(uint8_t value)
   for (uint8_t bit = 0U; bit < 8U; bit++)
   {
     sda((value & 0x80U) ? GPIO_PIN_SET : GPIO_PIN_RESET);
-    delay_us(5U);
+    delay_us(3U);
     if (scl_high() != HAL_OK) return HAL_TIMEOUT;
-    delay_us(5U);
+    delay_us(2U);
     scl_low();
     value <<= 1;
   }
   sda(GPIO_PIN_SET);
-  delay_us(5U);
+  delay_us(3U);
   if (scl_high() != HAL_OK) return HAL_TIMEOUT;
-  delay_us(5U);
+  delay_us(2U);
   GPIO_PinState ack = HAL_GPIO_ReadPin(IMU_SDA_GPIO_Port, IMU_SDA_Pin);
   scl_low();
   return (ack == GPIO_PIN_RESET) ? HAL_OK : HAL_ERROR;
@@ -86,17 +86,17 @@ static HAL_StatusTypeDef read_byte(uint8_t *value, uint8_t ack)
   for (uint8_t bit = 0U; bit < 8U; bit++)
   {
     result <<= 1;
-    delay_us(5U);
+    delay_us(3U);
     if (scl_high() != HAL_OK) return HAL_TIMEOUT;
-    delay_us(5U);
+    delay_us(2U);
     if (HAL_GPIO_ReadPin(IMU_SDA_GPIO_Port, IMU_SDA_Pin) == GPIO_PIN_SET)
       result |= 1U;
     scl_low();
   }
   sda(ack ? GPIO_PIN_RESET : GPIO_PIN_SET);
-  delay_us(5U);
+  delay_us(3U);
   if (scl_high() != HAL_OK) return HAL_TIMEOUT;
-  delay_us(5U);
+  delay_us(2U);
   scl_low();
   sda(GPIO_PIN_SET);
   *value = result;
